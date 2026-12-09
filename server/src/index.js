@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import express from "express";
+import { rateLimit } from "express-rate-limit";
 import mongoose from "mongoose";
 import Analysis from "./models/Analysis.js";
 import { analyzeResume } from "./analyzer.js";
@@ -13,9 +14,36 @@ const port = Number(process.env.PORT) || 3001;
 const host = process.env.HOST || "127.0.0.1";
 const accessToken = process.env.API_ACCESS_TOKEN;
 const memoryHistory = [];
-const analysisRequests = new Map();
 const sessionCookie = "career-lens-session";
 const distDirectory = resolve(dirname(fileURLToPath(import.meta.url)), "../../dist");
+const analysisRateLimit = rateLimit({
+  windowMs: 10 * 60 * 1000,
+  limit: 5,
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+  message: { error: "Please wait a few minutes before requesting another analysis." },
+});
+const serviceRateLimit = rateLimit({
+  windowMs: 10 * 60 * 1000,
+  limit: 60,
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+  message: { error: "The service is busy. Please try again later." },
+});
+const historyRateLimit = rateLimit({
+  windowMs: 10 * 60 * 1000,
+  limit: 120,
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+  message: { error: "Please wait before refreshing analysis history." },
+});
+const staticAssetRateLimit = rateLimit({
+  windowMs: 10 * 60 * 1000,
+  limit: 600,
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+  message: { error: "Too many requests. Please try again later." },
+});
 
 if (!["127.0.0.1", "::1", "localhost"].includes(host) && !accessToken) {
   throw new Error("Set API_ACCESS_TOKEN before binding the API to a public interface.");
@@ -56,22 +84,6 @@ function getSessionId(request, response) {
   return sessionId;
 }
 
-function isRateLimited(sessionId, limit = 5) {
-  const now = Date.now();
-  const windowMs = 10 * 60 * 1000;
-  for (const [id, entry] of analysisRequests) {
-    if (now - entry.startedAt >= windowMs) analysisRequests.delete(id);
-  }
-  const entry = analysisRequests.get(sessionId);
-  if (!entry || now - entry.startedAt >= windowMs) {
-    analysisRequests.set(sessionId, { startedAt: now, count: 1 });
-    return false;
-  }
-  if (entry.count >= limit) return true;
-  entry.count += 1;
-  return false;
-}
-
 app.get("/api/health", (_request, response) => {
   response.json({
     status: "ok",
@@ -81,8 +93,7 @@ app.get("/api/health", (_request, response) => {
   });
 });
 
-app.use("/api/analyze", requireAccessToken);
-app.post("/api/analyze", async (request, response) => {
+app.post("/api/analyze", requireAccessToken, serviceRateLimit, analysisRateLimit, async (request, response) => {
   const { candidateName = "", resumeText, jobDescription } = request.body || {};
   if (typeof resumeText !== "string" || typeof jobDescription !== "string") {
     return response.status(400).json({ error: "Resume and job description text are required." });
@@ -94,9 +105,6 @@ app.post("/api/analyze", async (request, response) => {
     return response.status(413).json({ error: "Resume or job description exceeds the supported size." });
   }
   const ownerId = getSessionId(request, response);
-  if (isRateLimited("global", 60) || isRateLimited(ownerId)) {
-    return response.status(429).json({ error: "Please wait a few minutes before requesting another analysis." });
-  }
 
   const result = await generateInsights(analyzeResume({ resumeText, jobDescription }));
   const entry = {
@@ -115,14 +123,18 @@ app.post("/api/analyze", async (request, response) => {
       memoryHistory.unshift(entry);
       memoryHistory.splice(20);
     }
-    return response.status(201).json(entry);
+    return response.status(201).json({
+      id: entry.id,
+      candidateName: entry.candidateName,
+      result: entry.result,
+      createdAt: entry.createdAt,
+    });
   } catch {
     return response.status(500).json({ error: "The analysis could not be saved." });
   }
 });
 
-app.use("/api/analyses", requireAccessToken);
-app.get("/api/analyses", async (_request, response) => {
+app.get("/api/analyses", requireAccessToken, historyRateLimit, async (_request, response) => {
   try {
     const ownerId = getSessionId(_request, response);
     const entries = mongoose.connection.readyState === 1
@@ -140,6 +152,7 @@ app.get("/api/analyses", async (_request, response) => {
 });
 
 if (existsSync(distDirectory)) {
+  app.use(staticAssetRateLimit);
   app.use(express.static(distDirectory));
   app.use((request, response, next) => {
     if (request.method !== "GET" || request.path.startsWith("/api/")) return next();
