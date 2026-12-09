@@ -1,9 +1,13 @@
 import { useEffect, useState } from "react";
 
-async function request(path, options) {
+async function request(path, options, accessToken) {
   const response = await fetch(path, {
     ...options,
-    headers: { "Content-Type": "application/json", ...options?.headers },
+    headers: {
+      "Content-Type": "application/json",
+      ...(accessToken ? { Authorization: "Bearer " + accessToken } : {}),
+      ...options?.headers,
+    },
   });
   const data = await response.json();
   if (!response.ok) throw new Error(data.error || "Something went wrong.");
@@ -15,13 +19,18 @@ function App() {
   const [analysis, setAnalysis] = useState(null);
   const [history, setHistory] = useState([]);
   const [aiProvider, setAiProvider] = useState("local");
+  const [authRequired, setAuthRequired] = useState(false);
+  const [accessToken, setAccessToken] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
-  const loadHistory = () => request("/api/analyses").then(setHistory).catch(() => setHistory([]));
+  const loadHistory = (token = "") => request("/api/analyses", undefined, token).then(setHistory).catch(() => setHistory([]));
   useEffect(() => {
-    loadHistory();
-    request("/api/health").then((status) => setAiProvider(status.aiProvider)).catch(() => {});
+    request("/api/health").then((status) => {
+      setAiProvider(status.aiProvider);
+      setAuthRequired(status.authRequired);
+      if (!status.authRequired) loadHistory();
+    }).catch(() => {});
   }, []);
 
   const update = (event) => setForm({ ...form, [event.target.name]: event.target.value });
@@ -33,9 +42,9 @@ function App() {
       const saved = await request("/api/analyze", {
         method: "POST",
         body: JSON.stringify(form),
-      });
+      }, accessToken);
       setAnalysis(saved);
-      loadHistory();
+      loadHistory(accessToken);
     } catch (problem) {
       setError(problem.message);
     } finally {
@@ -65,6 +74,10 @@ function App() {
             <div><p className="eyebrow">CAREER MATCH</p><h2>Bring your documents</h2></div>
             <span className="step-badge">01</span>
           </div>
+          {authRequired && <>
+            <label className="field-label" htmlFor="accessToken">Workspace access token <span>Required</span></label>
+            <input id="accessToken" type="password" value={accessToken} onChange={(event) => setAccessToken(event.target.value)} placeholder="Enter your workspace token" autoComplete="off" required />
+          </>}
           <label className="field-label" htmlFor="candidateName">Your name <span>Optional</span></label>
           <input id="candidateName" name="candidateName" value={form.candidateName} onChange={update} placeholder="e.g. Alex Morgan" maxLength="120" />
           <label className="field-label" htmlFor="resumeText">Resume <span>Paste text</span></label>

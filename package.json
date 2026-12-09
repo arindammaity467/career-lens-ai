@@ -4,8 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite --host 0.0.0.0",
+    "dev": "vite --host 127.0.0.1",
     "server": "node --env-file-if-exists=.env server/src/index.js",
+    "start": "node --env-file-if-exists=.env server/src/index.js",
     "build": "vite build",
     "test": "node --test"
   },
